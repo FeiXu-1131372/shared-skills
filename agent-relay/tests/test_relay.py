@@ -71,10 +71,27 @@ class Mailbox(RelayCase):
         box.mkdir(parents=True)
         (box / "20261128-101010-000-sol.md").write_text("From: sol\nTime: x\n\nold mail\n", encoding="utf-8")
         self.assertIn("neon: agy c-1", self.relay("names").stdout)
+        self.assertIn("1 old from relay 1", self.relay("names").stdout)
+        self.assertEqual(self.relay("hook", "agy", "PreInvocation", stdin=json.dumps({"conversationId": "c-1"})).stdout,
+                         "", "relay 1 mail is never pushed by a hook")
+        self.assertFalse((self.home / "flags" / "agy-c-1").exists())
         out = self.relay("inbox", "neon").stdout
         self.assertIn('from "sol"', out)
         self.assertIn("old mail", out)
         self.assertTrue((self.home / "sessions.json").exists(), "v1 registry left in place for relay 1.x")
+
+
+    def test_names_of_one_session_share_mail_and_window(self):
+        self.register("one", "claude", "s-shared")
+        self.register("two", "claude", "s-shared")
+        self.relay("tell", "one", "--from", "x", "to one", "--no-wake")
+        self.relay("tell", "two", "--from", "x", "to two", "--no-wake")
+        out = self.relay("hook", "claude", "UserPromptSubmit", stdin=json.dumps({"session_id": "s-shared"})).stdout
+        text = json.loads(out)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("to one", text)
+        self.assertIn("to two", text)
+        self.assertFalse((self.home / "flags" / "claude-s-shared").exists())
+        self.assertIn("same session as two", self.relay("names").stdout)
 
 
 class Hooks(RelayCase):

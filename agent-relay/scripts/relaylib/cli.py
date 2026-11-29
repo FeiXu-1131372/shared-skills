@@ -269,12 +269,17 @@ def cmd_names(a):
             path = "headless: send runs a turn" + (", warm worker on demand" if kind in workers.WARM_KINDS else "")
         else:
             path = "mailbox only"
-        waiting = len(store.pending(e["name"]))
+        waiting, old = len(store.pending(e["name"])), store.count_old(e["name"])
         bits = [path]
+        twins = store.names_of(e["name"])[1:]
+        if twins:
+            bits.append("same session as " + ", ".join(twins))
         if pres and pres.get("state") in ("busy", "idle") and (window or kind == "claude" and e.get("socket")):
             bits.append(f"{pres['state']} {time.strftime('%H:%M', time.localtime(pres['at']))}")
         if waiting:
             bits.append(f"{waiting} waiting")
+        if old:
+            bits.append(f"{old} old from relay 1 (inbox shows them)")
         if e.get("model") or e.get("access"):
             bits.append(" ".join(x for x in (e.get("access"), e.get("model")) if x))
         print(f"{e['name']}: {kind} {sid[:8] or '-'} in {e.get('cwd')} — {'; '.join(bits)}")
@@ -304,11 +309,13 @@ def cmd_register(a):
         cwd = cwd or d["cwd"]
     if not cwd:
         die("give --cwd, the folder the session works in")
-    old = store.agent_by_session(kind, sid)
+    auto = f"{kind}-{sid[:8]}"
+    had_auto = store.agent(auto) if auto != alias else None
     store.save_agent(alias, kind=kind, session=sid, cwd=str(cwd), **{k: v for k, v in fields.items() if v})
-    if old and old["name"] != alias:  # this session had another name (e.g. its automatic one): move its mail over
-        store.db().execute("UPDATE messages SET recipient=? WHERE recipient=? AND state='queued'", (alias, old["name"]))
-        store.forget(old["name"])
+    if had_auto and had_auto.get("session") == sid:  # the automatic name gives way; other aliases are kept
+        store.db().execute("UPDATE messages SET recipient=? WHERE recipient=? AND state IN ('queued', 'old')",
+                           (alias, auto))
+        store.forget(auto)
         store.refresh_flag(alias)
     e = store.agent(alias)
     print(f"{alias}: {kind} {sid} in {cwd}")
@@ -397,7 +404,7 @@ def _who(name):
 
 def cmd_inbox(a):
     name = _who(a.name)
-    mail = store.pending(name) if a.peek else store.claim(name, "inbox")
+    mail = store.pending(name, old=True) if a.peek else store.claim(name, "inbox", old=True)
     if not mail:
         print(f"no mail for {name}")
         return 2
@@ -511,7 +518,8 @@ def cmd_doctor(a):
         print(f"{kind:9} {b or 'not found'}  {ver}  [{hk}]")
     ws = workers.all_workers()
     waiting = store.db().execute("SELECT COUNT(*) FROM messages WHERE state='queued'").fetchone()[0]
-    print(f"warm workers: {len(ws)}; agents: {len(store.agents())}; waiting mail: {waiting}")
+    print(f"warm workers: {len(ws)}; agents: {len(store.agents())}; waiting mail: {waiting}"
+          f" (+{store.count_old()} old from relay 1, shown only by inbox)")
     errs = HOME / "hook-errors.log"
     if errs.exists() and errs.stat().st_size:
         print(f"hook errors logged in {errs}: last: {short(errs.read_text(encoding='utf-8').splitlines()[-1], 200)}")

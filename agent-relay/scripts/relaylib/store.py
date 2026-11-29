@@ -3,7 +3,10 @@ hook can check with a single stat() instead of opening the database:
   flags/<kind>-<session>      exists while that session has mail waiting
   presence/<kind>-<session>   {"state": "busy"|"idle", "at": time} as last reported by the session's own hooks
 Message states: queued (waiting) -> delivered (handed to the agent: by its own pipe, its server, a hook, or inbox)
-or failed. A delivered message records how (`via`) and when."""
+or failed. A delivered message records how (`via`) and when. Unread mail imported from relay 1.x is `old`: only an
+explicit `inbox` shows it, so stale mail is never pushed into a running session.
+Several names may point at one session; the mailbox, the flag file and the window/pipe fields belong to the session,
+so every name of it sees the same mail and the same way in."""
 import json
 import os
 import sqlite3
@@ -14,6 +17,7 @@ from .util import HOME, now, read_json, safe, write_atomic
 
 DB = HOME / "relay.db"
 FLAGS, PRESENCE = HOME / "flags", HOME / "presence"
+SESSION_FIELDS = ("cwd", "window_pid", "socket", "token", "tmux_pane", "hooks")  # shared by every name of a session
 AGENT_FIELDS = ("kind", "session", "cwd", "access", "model", "effort", "window_pid", "socket", "token", "tmux_pane",
                 "hooks", "added", "note")
 
@@ -50,8 +54,16 @@ def db():
     return _conn
 
 
+V1_NOTE = "from relay 1.x inbox"
+
+
 def _migrate(c):
     """Bring in the registry (sessions.json) and unread mail (inbox/<name>/*.md) of relay 1.x, once."""
+    if not c.execute("SELECT value FROM meta WHERE key='v1_mail_old'").fetchone():  # 2.0.0 imported it as queued
+        c.execute("UPDATE messages SET state='old' WHERE state='queued' AND note=?", (V1_NOTE,))
+        c.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('v1_mail_old', ?)", (now(),))
+        for row in c.execute("SELECT DISTINCT recipient FROM messages WHERE state='old'").fetchall():
+            refresh_flag(row["recipient"])
     if c.execute("SELECT value FROM meta WHERE key='migrated_v1'").fetchone():
         return
     reg = read_json(HOME / "sessions.json", {}) or {}
@@ -67,14 +79,12 @@ def _migrate(c):
             text = f.read_text(encoding="utf-8", errors="replace")
             head, _, body = text.partition("\n\n")
             sender = next((l[6:].strip() for l in head.splitlines() if l.startswith("From: ")), "unknown")
-            c.execute("INSERT INTO messages(sender, recipient, body, created, note) VALUES (?,?,?,?,?)",
-                      (sender, box.name, body.strip() or text, f.stat().st_mtime, "from relay 1.x inbox"))
+            c.execute("INSERT INTO messages(sender, recipient, body, created, state, note) VALUES (?,?,?,?,?,?)",
+                      (sender, box.name, body.strip() or text, f.stat().st_mtime, "old", V1_NOTE))
             (box / "read").mkdir(exist_ok=True)
             os.replace(f, box / "read" / f.name)
     c.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('migrated_v1', ?)", (now(),))
     # sessions.json stays where it is, so relay 1.x keeps working beside 2.x until every harness has the new skill.
-    for row in c.execute("SELECT DISTINCT recipient FROM messages WHERE state='queued'").fetchall():
-        refresh_flag(row["recipient"])
 
 
 # ---------- agents
@@ -110,11 +120,34 @@ def save_agent(name, **fields):
             cols = ["name", *fields, "updated"]
             c.execute(f"INSERT INTO agents({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
                       (name, *fields.values(), time.time()))
+        shared = {k: v for k, v in fields.items() if k in SESSION_FIELDS}
+        row = c.execute("SELECT kind, session FROM agents WHERE name=?", (name,)).fetchone()
+        if shared and row and row["session"]:
+            sets = ", ".join(f"{k}=?" for k in shared)
+            c.execute(f"UPDATE agents SET {sets} WHERE kind=? AND session=? AND name<>?",
+                      (*shared.values(), row["kind"], row["session"], name))
         c.execute("COMMIT")
     except BaseException:
         c.execute("ROLLBACK")
         raise
     return agent(name)
+
+
+def names_of(recipient):
+    """Every name that reaches the same session as `recipient` (itself first); just [recipient] if unregistered."""
+    a = agent(recipient)
+    if not a or not a.get("session"):
+        return [recipient]
+    rows = db().execute("SELECT name FROM agents WHERE kind=? AND session=? AND name<>? ORDER BY name",
+                        (a["kind"], a["session"], recipient)).fetchall()
+    return [recipient, *[r["name"] for r in rows]]
+
+
+def _box(recipient, old):
+    names = names_of(recipient)
+    states = ("queued", "old") if old else ("queued",)
+    where = (f"recipient IN ({', '.join('?' * len(names))}) AND state IN ({', '.join('?' * len(states))})")
+    return names, where, (*names, *states)
 
 
 def exists():
@@ -140,18 +173,27 @@ def message(mid):
     return dict(r) if r else None
 
 
-def pending(recipient):
-    return [dict(r) for r in db().execute(
-        "SELECT * FROM messages WHERE recipient=? AND state='queued' ORDER BY id", (recipient,))]
+def pending(recipient, old=False):
+    """Waiting mail for the session `recipient` names; old=True adds mail imported from relay 1.x."""
+    _, where, args = _box(recipient, old)
+    return [dict(r) for r in db().execute(f"SELECT * FROM messages WHERE {where} ORDER BY id", args)]
 
 
-def claim(recipient, via):
-    """Take every waiting message for `recipient` in one transaction, so two hooks never hand out the same mail."""
+def count_old(recipient=None):
+    if recipient is None:
+        return db().execute("SELECT COUNT(*) FROM messages WHERE state='old'").fetchone()[0]
+    _, where, args = _box(recipient, True)
+    return db().execute(f"SELECT COUNT(*) FROM messages WHERE {where} AND state='old'", args).fetchone()[0]
+
+
+def claim(recipient, via, old=False):
+    """Take every waiting message for the session `recipient` names, in one transaction, so two hooks never hand out
+    the same mail. Relay 1.x mail only with old=True (an explicit inbox)."""
+    _, where, args = _box(recipient, old)
     c = db()
     c.execute("BEGIN IMMEDIATE")
     try:
-        rows = [dict(r) for r in c.execute(
-            "SELECT * FROM messages WHERE recipient=? AND state='queued' ORDER BY id", (recipient,))]
+        rows = [dict(r) for r in c.execute(f"SELECT * FROM messages WHERE {where} ORDER BY id", args)]
         if rows:
             c.execute(f"UPDATE messages SET state='delivered', via=?, delivered_at=? WHERE id IN "
                       f"({', '.join('?' * len(rows))})", (via, time.time(), *[r["id"] for r in rows]))
@@ -194,7 +236,8 @@ def refresh_flag(recipient):
     a = agent(recipient)
     if not a or not a.get("session"):
         return
-    has = db().execute("SELECT 1 FROM messages WHERE recipient=? AND state='queued' LIMIT 1", (recipient,)).fetchone()
+    _, where, args = _box(recipient, False)
+    has = db().execute(f"SELECT 1 FROM messages WHERE {where} LIMIT 1", args).fetchone()
     f = flag_path(a["kind"], a["session"])
     if has:
         f.parent.mkdir(parents=True, exist_ok=True)
