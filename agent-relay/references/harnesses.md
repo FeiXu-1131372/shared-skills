@@ -1,4 +1,51 @@
-# Harness details (measured 26 Nov 2026 on Windows 11)
+# Harness details
+
+## Relay 2: delivery paths, wire formats, hooks (checked 29 Nov 2026, Windows 11)
+
+Versions: Claude Code 2.1.322, Codex CLI 0.171.0, OpenCode 2.2.5, Factory Droid 1.23.0, agy 1.5.19, Python 3.13.
+
+**Claude Code inbox pipe.** Each session exports `CLAUDE_CODE_MESSAGING_SOCKET` (a named pipe
+`\\.\pipe\LOCAL\cc-msg-...` on Windows, a Unix socket elsewhere) and `CLAUDE_CODE_MESSAGING_TOKEN`. It changes on
+every resume (new process), so relay's SessionStart hook re-records it; `register` and every `tell`/`send` from
+inside the session record it too. One connection carries two JSON lines:
+`{"type":"auth","token":T}` then `{"msgV":1,"msg_id":UUID,"type":"user","message":{"role":"user","content":
+"<cross-session-message from=\"agent-relay\">...</cross-session-message>"},"priority":"next","from":"agent-relay"}`.
+Format as measured by agmsg (fujibee/agmsg, MIT); a plain Python write took 0.1 ms here and arrived in the session.
+
+**OpenCode server.** `opencode api session.prompt --param sessionID=S --data '{"text":T}'` (operation from the
+server's own `/openapi.json`): "Durably admit one session input and schedule agent-loop execution".
+
+**Stream modes for warm workers** (formats read from each CLI's own parser):
+
+| kind | argv | one user message on stdin | end of turn on stdout |
+|---|---|---|---|
+| claude | `-p --input-format stream-json --output-format stream-json --verbose` | `{"type":"user","message":{"role":"user","content":T}}` | `{"type":"result",...,"result":T}` |
+| agy | `--input-format stream-json --output-format stream-json -p=` (`-p` needs a value) | `{"event":"user","message":{"content":T}}` | `{"event":"result","result":{"status","response",...}}` |
+| droid | `exec --input-format stream-json -o stream-json` (marked deprecated in favour of stream-jsonrpc; works) | `{"role":"user","content":T}` | `{"type":"completion","finalText":T}`; a failed turn ends with `{"type":"error","source":"cli"}` |
+
+Measured cold `-p` turn vs a follow-up in the warm process (one run each, small models): Claude 4.3 s / 1.1 s,
+Droid 6.8 s / 1.5 s, agy 8.1 s / 3.3 s with ~2k instead of ~16k new input tokens. Droid takes 5 to 13 s to start.
+
+**Hooks** (`relay.py hook <kind> <event>`, installed by `hooks install`):
+
+| kind | config | events | hand mail over | keep the turn going at Stop |
+|---|---|---|---|---|
+| claude | `~/.claude/settings.json` `hooks` (exec form: `command` + `args`) | SessionStart, UserPromptSubmit, Stop | `hookSpecificOutput.additionalContext` | `{"decision":"block","reason":T}` |
+| codex | `~/.codex/hooks.json` `hooks`; `commandWindows` runs under PowerShell (`& 'python.exe' ...`) | SessionStart, UserPromptSubmit, PostToolUse, Stop | `hookSpecificOutput.additionalContext` | `{"decision":"block","reason":T}` |
+| droid | `~/.factory/hooks.json` (keyed by event); Windows runs it through `cmd.exe` | SessionStart, UserPromptSubmit, PostToolUse, Stop | `hookSpecificOutput.additionalContext` | `{"decision":"block","reason":T}` |
+| agy | `~/.gemini/config/hooks.json`, a named object `"agent-relay"` | SessionStart, PreInvocation (every model call), Stop | `{"injectSteps":[{"systemMessage":{"systemMessage":T}}]}` | `{"decision":"continue","reason":T}` |
+
+Each was checked live: mail queued before a resumed turn was quoted back by the model (agy via PreInvocation, Droid
+and Claude via SessionStart, Codex via SessionStart with hooks given as user-level config). In an open agy window the
+doorbell started a turn, PreInvocation attached the mail and agy answered with `tell` (1.4 s from `tell` to
+delivery). Codex ignores hooks until trusted in `/hooks`, and did not load a project-level `.codex/hooks.json` from an
+untrusted scratch folder. A hook with no mail costs about 45 ms (Python start included) and never opens the database.
+
+**Doorbell (Windows).** WriteConsoleInput from a console-less helper, text then Enter after 1.2 s, then the window's
+screen buffer is read back (ReadConsoleOutputCharacter) to confirm the notice landed, typing once more if not. A
+freshly opened agy window once dropped the first notice; the check covers that.
+
+## Relay 1 (measured 26 Nov 2026 on Windows 11)
 
 Versions tested: Claude Code 2.1.322, Codex CLI 0.171.0, OpenCode 2.2.5, Factory Droid 1.17.2, agy 1.5.18.
 Each harness passed four checks:

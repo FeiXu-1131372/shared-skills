@@ -98,9 +98,9 @@ def compose(sender, body):
     kind, sid, cwd = whoami()
     origin = f" ({kind} session {sid}, in {cwd})" if kind else ""
     head = f"[agent-relay: a message from \"{sender}\"{origin}, another agent on this machine.]"
-    foot = (f"[agent-relay: your reply in this turn goes back to \"{sender}\" by itself. To write to them later, run: "
-            f"{relay_cmd('tell', sender, '--from', '<your name>', '<text>')}. Who else can be reached: "
-            f"{relay_cmd('names')}.]")
+    foot = (f"[agent-relay: answer simply by replying in this turn: the reply is returned to \"{sender}\" "
+            f"automatically, so do not run any relay command to answer. Only to reach them after this turn has ended "
+            f"(for example when a long job finishes), run: {relay_cmd('tell', sender, '<text>')}]")
     return f"{head}\n{body}\n\n{foot}"
 
 
@@ -157,8 +157,9 @@ def run_turn(alias, kind, cwd, text, model, effort, access, timeout, wait=0, col
     code, sid, reply, stats, err = result
     if sid and sid != store.agent(alias).get("session"):
         store.save_agent(alias, session=sid)
-    if not sid and not entry.get("session"):
-        store.forget(alias)  # a `new` that never got a session
+    if not sid and not entry.get("session"):  # a `new` that never got a session
+        workers.stop(alias)
+        store.forget(alias)
     return code, sid or entry.get("session"), reply, stats, err
 
 
@@ -270,7 +271,7 @@ def cmd_names(a):
             path = "mailbox only"
         waiting = len(store.pending(e["name"]))
         bits = [path]
-        if pres and pres.get("state") in ("busy", "idle"):
+        if pres and pres.get("state") in ("busy", "idle") and (window or kind == "claude" and e.get("socket")):
             bits.append(f"{pres['state']} {time.strftime('%H:%M', time.localtime(pres['at']))}")
         if waiting:
             bits.append(f"{waiting} waiting")
@@ -453,14 +454,14 @@ def cmd_hooks(a):
         die(f"hooks exist for {', '.join(INSTALL)} only (OpenCode needs none); not {', '.join(bad)}")
     for k in kinds:
         if a.action == "status":
-            print(f"{k}: {'installed' if installed(k) else 'not installed'} ({config_path(k)})")
+            print(f"{k}: {'installed' if installed(k, a.project) else 'not installed'} ({config_path(k, a.project)})")
         elif a.action == "install":
-            if not find_bin(k):
-                print(f"{k}: CLI not found here; skipped")
+            if not find_bin(k) and not a.project and not a.only:
+                print(f"{k}: CLI not found here; skipped (name it with --only to install anyway)")
                 continue
-            print(install(k))
+            print(install(k, project=a.project))
         else:
-            print(install(k, remove=True))
+            print(install(k, remove=True, project=a.project))
     return 0
 
 
@@ -574,6 +575,8 @@ def main(argv=None):
     h = sub.add_parser("hooks")
     h.add_argument("action", choices=("install", "remove", "status"))
     h.add_argument("--only", help="comma-separated kinds (default: claude,codex,droid,agy)")
+    h.add_argument("--project", help="install into this folder's own config instead of the user's (only sessions "
+                                     "working in that folder use them)")
     wk = sub.add_parser("workers")
     wk.add_argument("action", nargs="?", choices=("list", "stop", "stop-all"), default="list")
     wk.add_argument("alias", nargs="?")

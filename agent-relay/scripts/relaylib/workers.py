@@ -254,8 +254,8 @@ def serve(alias, access=None, model=None, effort=None):
         try:
             ok, sid, reply, stats, err = h.turn(text, timeout)
         finally:
+            state["turns"] += 1
             save(busy=None)
-        state["turns"] += 1
         if sid and sid != entry.get("session"):
             entry["session"] = sid
             store.save_agent(alias, session=sid)

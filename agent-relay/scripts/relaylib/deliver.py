@@ -133,7 +133,7 @@ def push(mid, wake=True):
     if time.time() - float(pres.get("rang") or 0) < DOORBELL_GAP:
         return note + f"{name} was rung less than {DOORBELL_GAP} s ago; the mail waits with the earlier one."
     from .doorbell import ring
-    ok, how = ring(a, m["sender"])
+    ok, how = ring(a, m["sender"], mid)
     if ok:
         store.set_presence(kind, a["session"], pres.get("state") or "unknown", rang=time.time())
         return note + f"{name} was idle in its {kind} window: {how}"

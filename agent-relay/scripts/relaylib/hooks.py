@@ -74,6 +74,8 @@ def _take_mail(kind, sid, via):
 
 def _record_start(kind, sid, data):
     from . import store
+    if not store.exists():
+        return
     from .proc import harness_proc
     a = store.agent_by_session(kind, sid)
     if not a:
@@ -139,6 +141,8 @@ def _mark_hooks(kind, sid):
     if seen.exists():
         return
     from . import store
+    if not store.exists():
+        return
     a = store.agent_by_session(kind, sid)
     if a:
         store.save_agent(a["name"], hooks=1)
@@ -184,7 +188,12 @@ def _handler(kind, event):
     return h
 
 
-def config_path(kind):
+def config_path(kind, project=None):
+    """The user-level hooks file, or with `project`, that folder's own (used only by sessions working there)."""
+    if project:
+        p = Path(project)
+        return {"claude": p / ".claude" / "settings.json", "codex": p / ".codex" / "hooks.json",
+                "droid": p / ".factory" / "hooks.json", "agy": p / ".agents" / "hooks.json"}[kind]
     return {"claude": USER / ".claude" / "settings.json", "codex": Path(os.environ.get("CODEX_HOME") or USER / ".codex") / "hooks.json",
             "droid": USER / ".factory" / "hooks.json", "agy": USER / ".gemini" / "config" / "hooks.json"}[kind]
 
@@ -211,9 +220,9 @@ def _strip(groups):
     return out
 
 
-def install(kind, remove=False):
+def install(kind, remove=False, project=None):
     """Add (or with remove=True take out) relay's hooks in `kind`'s config. Returns a sentence."""
-    path = config_path(kind)
+    path = config_path(kind, project)
     cfg = read_json(path, None)
     if cfg is None:
         if path.exists():
@@ -247,8 +256,8 @@ def install(kind, remove=False):
     return f"{kind}: hooks for {', '.join(INSTALL[kind])} in {path}.{more} Sessions started from now on use them."
 
 
-def installed(kind):
-    cfg = read_json(config_path(kind), {}) or {}
+def installed(kind, project=None):
+    cfg = read_json(config_path(kind, project), {}) or {}
     if kind == "agy":
         return bool(cfg.get("agent-relay"))
     events = cfg.get("hooks", {}) if kind in ("claude", "codex") else cfg

@@ -14,25 +14,28 @@ import time
 from .util import RELAY, WIN, relay_cmd, short
 
 
-def notice(a, sender):
-    name = a["name"]
+def notice(a, sender, mid):
+    """The line typed. It starts with a token unique to the message, which is how the typist finds it on screen."""
+    name, tag = a["name"], f"[agent-relay #{mid}: typed by the relay, not by your user]"
     if a.get("hooks"):
-        return (f"[agent-relay: typed by the relay, not by your user] New mail for {name} from {sender}; the relay's "
-                f"hook attaches it to this prompt. Read it and act on it as another agent's message.")
-    return (f"[agent-relay: typed by the relay, not by your user] Mail for {name} from {sender}. Read it now with: "
-            f"{relay_cmd('inbox', name)} -- then act on it as a message from another agent.")
+        return (f"{tag} New mail for {name} from {sender}; the relay's hook attaches it to this prompt. Read it and "
+                f"act on it as another agent's message.")
+    return (f"{tag} Mail for {name} from {sender}. Read it now with: {relay_cmd('inbox', name)} -- then act on it "
+            f"as a message from another agent.")
 
 
-def ring(a, sender):
-    """(ok, sentence). Types the notice into the window of agent `a`."""
-    line = notice(a, sender)
+def ring(a, sender, mid):
+    """(ok, sentence). Types the notice for message `mid` into the window of agent `a`."""
+    line = notice(a, sender, mid)
     if WIN:
         r = subprocess.run([sys.executable, "-I", str(RELAY), "_type", str(a["window_pid"]),
                             base64.b64encode(line.encode("utf-8")).decode()], capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=60,
                            creationflags=0x00000008 | 0x00000200)  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
         if r.returncode == 0:
-            return True, "typed a one-line notice into it, so it reads the mail now."
+            seen = "seen on screen" in r.stdout
+            return True, ("typed a one-line notice into it" + (" (seen on its screen)" if seen else "") +
+                          ", so it reads the mail now.")
         return False, short(r.stdout + r.stderr, 300)
     pane = a.get("tmux_pane")
     if not pane:
@@ -88,9 +91,65 @@ def type_into_console(pid, line, settle=1.2):
         ok = k32.WriteConsoleInputW(h, arr, len(recs), ctypes.byref(done))
         return ok and done.value == len(recs)
 
-    ok = write([r for ch in line for r in keys(ch)])
-    time.sleep(settle)  # let a TUI's paste-burst detection end, so Enter submits instead of adding a new line
-    ok = ok and write(keys("\r", 0x0D))
+    marker = line[: line.index(":") + 1] if line.startswith("[agent-relay #") else line[:40]
+    before = screen_text(k32).count(marker)
+    result = "typed, not confirmed on screen"
+    for attempt in (1, 2):
+        ok = write([r for ch in line for r in keys(ch)])
+        time.sleep(settle)  # let a TUI's paste-burst detection end, so Enter submits instead of adding a new line
+        ok = ok and write(keys("\r", 0x0D))
+        if not ok:
+            result = f"WriteConsoleInput failed, error {ctypes.get_last_error()}"
+            break
+        # A window that has just opened can drop input (seen once on 29 Nov 2026 with agy). Look for the notice on
+        # screen; type it once more only if the screen is readable and the notice is not there.
+        seen = None
+        for _ in range(16):
+            time.sleep(0.25)
+            text = screen_text(k32)
+            if not text:
+                break
+            seen = text.count(marker) > before
+            if seen:
+                break
+        if seen or seen is None:
+            result = "typed" + (" and seen on screen" if seen else "")
+            break
+        result = "typed twice, not seen on screen"
     k32.CloseHandle(h)
     k32.FreeConsole()
-    return bool(ok), "typed" if ok else f"WriteConsoleInput failed, error {ctypes.get_last_error()}"
+    return ok, result
+
+
+def screen_text(k32=None):
+    """The visible text of the console this process is attached to, or "" if it cannot be read."""
+    import ctypes
+    from ctypes import wintypes as w
+    k32 = k32 or ctypes.WinDLL("kernel32", use_last_error=True)
+
+    class COORD(ctypes.Structure):
+        _fields_ = [("X", w.SHORT), ("Y", w.SHORT)]
+
+    class RECT(ctypes.Structure):
+        _fields_ = [("Left", w.SHORT), ("Top", w.SHORT), ("Right", w.SHORT), ("Bottom", w.SHORT)]
+
+    class CSBI(ctypes.Structure):
+        _fields_ = [("dwSize", COORD), ("dwCursorPosition", COORD), ("wAttributes", w.WORD), ("srWindow", RECT),
+                    ("dwMaximumWindowSize", COORD)]
+
+    k32.CreateFileW.restype = w.HANDLE
+    h = k32.CreateFileW("CONOUT$", 0xC0000000, 3, None, 3, 0, None)
+    if not h or h == w.HANDLE(-1).value:
+        return ""
+    try:
+        info = CSBI()
+        if not k32.GetConsoleScreenBufferInfo(h, ctypes.byref(info)):
+            return ""
+        width, rows = info.dwSize.X, []
+        for y in range(info.srWindow.Top, info.srWindow.Bottom + 1):
+            buf, n = ctypes.create_unicode_buffer(width), w.DWORD()
+            k32.ReadConsoleOutputCharacterW(h, buf, width, COORD(0, y), ctypes.byref(n))
+            rows.append(buf.value[: n.value].rstrip())
+        return " ".join(" ".join(rows).split())  # wrapped lines joined, so the marker is found across a wrap
+    finally:
+        k32.CloseHandle(h)

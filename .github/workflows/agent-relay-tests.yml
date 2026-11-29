@@ -1,0 +1,23 @@
+name: agent-relay tests
+
+on:
+  push:
+    paths: ["agent-relay/**", ".github/workflows/agent-relay-tests.yml"]
+  pull_request:
+    paths: ["agent-relay/**", ".github/workflows/agent-relay-tests.yml"]
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+        python: ["3.9", "3.13"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Unit tests (no agent CLIs needed)
+        run: python -I -m unittest discover -s agent-relay/tests -v

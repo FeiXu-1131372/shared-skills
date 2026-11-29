@@ -72,8 +72,7 @@ def _migrate(c):
             (box / "read").mkdir(exist_ok=True)
             os.replace(f, box / "read" / f.name)
     c.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('migrated_v1', ?)", (now(),))
-    if (HOME / "sessions.json").exists():
-        os.replace(HOME / "sessions.json", HOME / "sessions.json.v1")
+    # sessions.json stays where it is, so relay 1.x keeps working beside 2.x until every harness has the new skill.
     for row in c.execute("SELECT DISTINCT recipient FROM messages WHERE state='queued'").fetchall():
         refresh_flag(row["recipient"])
 
@@ -116,6 +115,11 @@ def save_agent(name, **fields):
         c.execute("ROLLBACK")
         raise
     return agent(name)
+
+
+def exists():
+    """Whether the mailbox has been created. Hooks check this first: they must never create it (or migrate)."""
+    return DB.exists()
 
 
 def forget(name):
