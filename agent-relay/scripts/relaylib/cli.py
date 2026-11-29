@@ -606,7 +606,13 @@ def main(argv=None):
     wo.add_argument("--access")
     wo.add_argument("--model")
     wo.add_argument("--effort")
-    a = p.parse_args(argv)
+    # Before Python 3.12, argparse leaves words after an option (tell bob --from me hello) unparsed; they belong to
+    # the message, as newer versions parse them.
+    a, extra = p.parse_known_args(argv)
+    if extra:
+        if not hasattr(a, "message") or any(x.startswith("-") and len(x) > 1 for x in extra):
+            p.error(f"unrecognized arguments: {' '.join(extra)}")
+        a.message = [*(a.message or []), *extra]
     handlers = {"doctor": cmd_doctor, "whoami": cmd_whoami, "names": cmd_names, "register": cmd_register,
                 "forget": cmd_forget, "new": cmd_new, "send": cmd_send, "tell": cmd_tell, "inbox": cmd_inbox,
                 "watch": cmd_watch, "status": cmd_status, "hooks": cmd_hooks, "workers": cmd_workers, "_type": cmd_type,
