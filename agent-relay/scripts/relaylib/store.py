@@ -64,6 +64,9 @@ def _migrate(c):
         c.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('v1_mail_old', ?)", (now(),))
         for row in c.execute("SELECT DISTINCT recipient FROM messages WHERE state='old'").fetchall():
             refresh_flag(row["recipient"])
+    if not c.execute("SELECT value FROM meta WHERE key='sessions_synced'").fetchone():
+        _sync_sessions(c)
+        c.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('sessions_synced', ?)", (now(),))
     if c.execute("SELECT value FROM meta WHERE key='migrated_v1'").fetchone():
         return
     reg = read_json(HOME / "sessions.json", {}) or {}
@@ -84,6 +87,22 @@ def _migrate(c):
             (box / "read").mkdir(exist_ok=True)
             os.replace(f, box / "read" / f.name)
     c.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('migrated_v1', ?)", (now(),))
+    _sync_sessions(c)
+
+
+def _sync_sessions(c):
+    """Give every name of a session the same session fields: per field, the value of the latest-updated name that has
+    one (relay 1.x kept a window pid on one alias only)."""
+    groups = c.execute("SELECT kind, session FROM agents WHERE session IS NOT NULL GROUP BY kind, session "
+                       "HAVING COUNT(*) > 1").fetchall()
+    for g in groups:
+        rows = c.execute("SELECT * FROM agents WHERE kind=? AND session=? ORDER BY updated DESC",
+                         (g["kind"], g["session"])).fetchall()
+        best = {f: next((r[f] for r in rows if r[f] not in (None, "", 0)), None) for f in SESSION_FIELDS}
+        best = {f: v for f, v in best.items() if v is not None}
+        if best:
+            c.execute(f"UPDATE agents SET {', '.join(f'{f}=?' for f in best)} WHERE kind=? AND session=?",
+                      (*best.values(), g["kind"], g["session"]))
     # sessions.json stays where it is, so relay 1.x keeps working beside 2.x until every harness has the new skill.
 
 
