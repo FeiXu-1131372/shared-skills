@@ -62,8 +62,14 @@ and 1.5 s; agy 8.1 s and 3.3 s).
    "done" means and the shape of the reply. Use `--file` for long tasks.
 4. **Run long turns in the background** if your harness can (Claude Code: `run_in_background`), with `--timeout`.
 5. **Check replies before you rely on them** (open the file, run the test), and say which agent a claim came from.
-6. **To be reachable**, `register <alias>` once in your session. Your first `tell` or `send` also registers you
-   automatically as `<kind>-<id8>`, so replies reach you.
+6. **To be reachable, name yourself, and do it without asking the user.** At the start of the session, or before
+   your first `tell` or `send`, run `register <project>-<role>` yourself: `<project>` is the repo or folder you work
+   in (lower case, e.g. `theseus`, `victory`), `<role>` is what you were asked to be (`architect`, `builder`,
+   `reviewer`, `researcher`; if no role is clear, use the harness: `claude`, `codex`). Examples: `theseus-architect`,
+   `victory-builder`. Names are letters, digits and dashes. Run `names` first: if the name is taken by another
+   session, `register` refuses and suggests a numbered one (`theseus-builder-2`); use that, and never `--force`
+   another live session's name. Skipping this is harmless: your first `tell` or `send` registers you as
+   `<kind>-<id8>`, and a later `register` replaces that name and carries its waiting mail over.
 
 ## Setting up (once per machine)
 

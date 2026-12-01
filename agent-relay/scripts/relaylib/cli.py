@@ -309,6 +309,13 @@ def cmd_register(a):
         cwd = cwd or d["cwd"]
     if not cwd:
         die("give --cwd, the folder the session works in")
+    held = store.agent(alias)
+    if held and held.get("session") and (held.get("kind"), held.get("session")) != (kind, sid) and not a.force:
+        n = 2
+        while store.agent(f"{alias}-{n}"):
+            n += 1
+        die(f"{alias} already belongs to another {held['kind']} session (in {held.get('cwd')}); "
+            f"use {alias}-{n}, or add --force to take the name over")
     auto = f"{kind}-{sid[:8]}"
     had_auto = store.agent(auto) if auto != alias else None
     store.save_agent(alias, kind=kind, session=sid, cwd=str(cwd), **{k: v for k, v in fields.items() if v})
@@ -541,6 +548,7 @@ def main(argv=None):
     r.add_argument("--kind", choices=KINDS)
     r.add_argument("--session")
     r.add_argument("--cwd")
+    r.add_argument("--force", action="store_true", help="take over a name another session holds")
     sub.add_parser("forget").add_argument("alias")
     for name in ("new", "send"):
         q = sub.add_parser(name)

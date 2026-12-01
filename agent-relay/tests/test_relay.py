@@ -81,6 +81,16 @@ class Mailbox(RelayCase):
         self.assertTrue((self.home / "sessions.json").exists(), "v1 registry left in place for relay 1.x")
 
 
+    def test_register_refuses_a_name_another_session_holds(self):
+        self.register("theseus-builder", "claude", "s-one")
+        r = self.relay("register", "theseus-builder", "--kind", "claude", "--session", "s-two",
+                       "--cwd", self.tmp.name, check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("theseus-builder-2", r.stderr)
+        self.relay("register", "theseus-builder", "--kind", "claude", "--session", "s-one", "--cwd", self.tmp.name)
+        self.relay("register", "theseus-builder", "--kind", "claude", "--session", "s-two", "--cwd", self.tmp.name,
+                   "--force")
+
     def test_names_of_one_session_share_mail_and_window(self):
         self.register("one", "claude", "s-shared")
         self.register("two", "claude", "s-shared")
