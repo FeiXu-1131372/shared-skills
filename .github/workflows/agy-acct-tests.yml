@@ -1,0 +1,26 @@
+name: agy-acct tests
+
+on:
+  push:
+    paths: ["agy-acct/**", ".github/workflows/agy-acct-tests.yml"]
+  pull_request:
+    paths: ["agy-acct/**", ".github/workflows/agy-acct-tests.yml"]
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+        python: ["3.9", "3.13"]
+        exclude:
+          - os: ubuntu-latest
+            python: "3.9"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Unit tests (no agy CLI needed)
+        run: python -I -m unittest discover -s agy-acct/tests -v
