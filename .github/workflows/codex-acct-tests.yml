@@ -1,0 +1,26 @@
+name: codex-acct tests
+
+on:
+  push:
+    paths: ["codex-acct/**", ".github/workflows/codex-acct-tests.yml"]
+  pull_request:
+    paths: ["codex-acct/**", ".github/workflows/codex-acct-tests.yml"]
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+        python: ["3.9", "3.13"]
+        exclude:
+          - os: ubuntu-latest
+            python: "3.9"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Unit tests (no codex CLI needed)
+        run: python -I -m unittest discover -s codex-acct/tests -v
