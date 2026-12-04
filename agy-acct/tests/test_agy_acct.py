@@ -91,11 +91,56 @@ class AgyAcctTests(unittest.TestCase):
 
     def test_keyring_roundtrip_go_keyring_base64(self):
         a = make_auth("user1@gmail.com", refresh="rt-abc", access="at-xyz")
-        encoded = aa.encode_keyring_secret(a)
+        with mock.patch.object(aa.sys, "platform", "darwin"):
+            encoded = aa.encode_keyring_secret(a)
         self.assertTrue(encoded.startswith(aa.KEYRING_B64_PREFIX))
         decoded = aa.decode_keyring_secret(encoded)
         self.assertEqual(decoded["id_token_email"], "user1@gmail.com")
         self.assertEqual(decoded["token"]["access_token"], "at-xyz")
+
+    def test_keyring_encode_is_plain_json_on_windows_and_linux(self):
+        # go-keyring stores the string as-is on wincred and Secret Service; agy rejects the prefix there.
+        a = make_auth("user1@gmail.com", refresh="rt-abc", access="at-xyz")
+        for plat in ("win32", "linux"):
+            with self.subTest(platform=plat), mock.patch.object(aa.sys, "platform", plat):
+                encoded = aa.encode_keyring_secret(a)
+                self.assertFalse(encoded.startswith(aa.KEYRING_B64_PREFIX))
+                self.assertEqual(encoded, json.dumps(a, separators=(",", ":")))
+                self.assertEqual(json.loads(encoded), a)
+                self.assertEqual(aa.decode_keyring_secret(encoded), a)
+
+    def test_keyring_encode_platform_argument_overrides_sys_platform(self):
+        a = make_auth("user1@gmail.com")
+        with mock.patch.object(aa.sys, "platform", "win32"):
+            self.assertTrue(aa.encode_keyring_secret(a, platform="darwin").startswith(aa.KEYRING_B64_PREFIX))
+        with mock.patch.object(aa.sys, "platform", "darwin"):
+            self.assertEqual(aa.encode_keyring_secret(a, platform="win32"), json.dumps(a, separators=(",", ":")))
+
+    def test_keyring_decode_accepts_both_forms_on_every_platform(self):
+        # Entries written by the old version (prefixed everywhere) must still read on Windows/Linux.
+        a = make_auth("user1@gmail.com", refresh="rt-abc", access="at-xyz")
+        prefixed = aa.encode_keyring_secret(a, platform="darwin")
+        plain = aa.encode_keyring_secret(a, platform="win32")
+        for plat in ("darwin", "win32", "linux"):
+            with self.subTest(platform=plat), mock.patch.object(aa.sys, "platform", plat):
+                self.assertEqual(aa.decode_keyring_secret(prefixed), a)
+                self.assertEqual(aa.decode_keyring_secret(plain), a)
+                self.assertEqual(aa.decode_keyring_secret("  " + plain + "\n"), a)
+        self.assertIsNone(aa.decode_keyring_secret(aa.KEYRING_B64_PREFIX + "!!not-base64!!"))
+        self.assertIsNone(aa.decode_keyring_secret("[]"))
+        self.assertIsNone(aa.decode_keyring_secret(""))
+
+    def test_write_live_auth_uses_platform_encoding(self):
+        a = make_auth("user1@gmail.com", refresh="rt-abc", access="at-xyz")
+        key = (aa.KEYRING_SERVICE, aa.KEYRING_ACCOUNT)
+        with mock.patch.object(aa.sys, "platform", "win32"):
+            aa.write_live_auth(a)
+            self.assertEqual(self.keyring[key], json.dumps(a, separators=(",", ":")))
+            self.assertEqual(aa.read_live_auth(), a)
+        with mock.patch.object(aa.sys, "platform", "darwin"):
+            aa.write_live_auth(a)
+            self.assertTrue(self.keyring[key].startswith(aa.KEYRING_B64_PREFIX))
+            self.assertEqual(aa.read_live_auth(), a)
 
     def test_save_use_sync_and_next(self):
         a1 = make_auth("one@gmail.com", refresh="rt-1", access="at-1-v1")

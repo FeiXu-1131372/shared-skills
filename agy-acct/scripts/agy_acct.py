@@ -154,7 +154,11 @@ def valid_name(name):
 
 
 def decode_keyring_secret(raw):
-    """Decode a go-keyring secret string into a parsed JSON dict (or None)."""
+    """Decode a go-keyring secret string into a parsed JSON dict (or None).
+
+    Accepts both forms on every platform: the macOS `go-keyring-base64:` prefix and plain JSON, so
+    entries written by older agy-acct versions (which prefixed on every platform) still read correctly.
+    """
     if not raw:
         return None
     s = raw.strip()
@@ -171,10 +175,17 @@ def decode_keyring_secret(raw):
         return None
 
 
-def encode_keyring_secret(data):
-    """Encode an auth dict in Zalando go-keyring base64 format."""
-    raw = json.dumps(data, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    return KEYRING_B64_PREFIX + base64.b64encode(raw).decode("ascii")
+def encode_keyring_secret(data, platform=None):
+    """Encode an auth dict the way zalando/go-keyring stores it on this platform.
+
+    go-keyring adds the `go-keyring-base64:` prefix only on macOS (keyring_darwin.go). On Windows
+    (wincred) and Linux (Secret Service) it stores the string as-is and reads it back without decoding,
+    so a prefixed value there makes `agy` fail with "authentication failed or timed out".
+    """
+    text = json.dumps(data, separators=(",", ":"), ensure_ascii=False)
+    if (platform or sys.platform) == "darwin":
+        return KEYRING_B64_PREFIX + base64.b64encode(text.encode("utf-8")).decode("ascii")
+    return text
 
 
 # ---------------------------------------------------------------------------
