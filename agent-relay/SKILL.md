@@ -18,6 +18,7 @@ relay.py new <kind> --cwd DIR --alias A [--model M] [--effort E] [--access read|
 relay.py inbox                     # your waiting mail (also: inbox <name>), marked delivered
 relay.py register <alias>          # give this session a name others can use
 relay.py status [name | #id]       # recent messages and how each was delivered
+relay.py doctor                   # check mailbox access and installed harnesses
 ```
 
 Kinds: `claude`, `codex`, `opencode`, `droid`, `agy`. Also: `watch`, `panel`, `hooks`, `workers`, `doctor`,
@@ -73,6 +74,7 @@ and 1.5 s; agy 8.1 s and 3.3 s).
 
 ## Setting up (once per machine)
 
+- Agent Relay uses one shared mailbox at `AGENT_RELAY_HOME` or `~/.agent-relay`. Registration and delivery require write access to that directory. If Relay reports a mailbox error, run `relay.py doctor` from the session that failed. For a local Codex CLI session you start yourself, add `--add-dir <relay-home>` at launch while keeping workspace sandboxing. For a managed session, its permission profile must allow the relay directory. Keep all participating sessions on the same mailbox so their names and messages stay visible to each other.
 - `relay.py hooks install` adds relay's hooks to Claude Code, Codex, Droid and agy (user-level config; your own hooks
   are kept, a `.relay-backup` copy is made). Sessions started afterwards get mail at the next tool call without
   typing. **Codex runs a new hook only after it is trusted: open Codex and approve them in `/hooks`.**

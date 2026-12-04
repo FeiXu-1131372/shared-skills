@@ -11,9 +11,11 @@ import json
 import os
 import sqlite3
 import time
+from contextlib import contextmanager
 from pathlib import Path
+from uuid import uuid4
 
-from .util import HOME, now, read_json, safe, write_atomic
+from .util import HOME, RelayError, now, read_json, safe, write_atomic
 
 DB = HOME / "relay.db"
 FLAGS, PRESENCE = HOME / "flags", HOME / "presence"
@@ -39,19 +41,92 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 _conn = None
 
 
+def _mailbox_error(exc, *, inspect=False):
+    detail = (exc.strerror or str(exc)) if isinstance(exc, OSError) else str(exc)
+    code = getattr(exc, "sqlite_errorname", "")  # Python 3.9 and 3.10 only expose the message.
+    if code.startswith(("SQLITE_BUSY", "SQLITE_LOCKED")) or " is locked" in detail:
+        return RelayError(f"mailbox at {DB} is busy ({detail}). Retry after the other relay operation finishes.")
+    operation = "inspect" if inspect else "open for writing"
+    message = f"cannot {operation} the Agent Relay mailbox at {DB} ({detail})."
+    if isinstance(exc, sqlite3.Error) and not (
+        code.startswith(("SQLITE_CANTOPEN", "SQLITE_READONLY"))
+        or detail in ("unable to open database file", "attempt to write a readonly database")
+    ):
+        return RelayError(message)
+    if inspect:
+        return RelayError(message + " SQLite may need its WAL and shared-memory files. Try from a session with "
+                                    f'write access to the shared mailbox directory "{HOME}".')
+    return RelayError(message + f' Check access to the shared mailbox directory "{HOME}". '
+                                f'For a local Codex CLI session, start it with --add-dir "{HOME}". '
+                                "For managed sessions, the permission profile must allow that directory.")
+
+
 def db():
     global _conn
     if _conn is None:
-        HOME.mkdir(parents=True, exist_ok=True)
-        c = sqlite3.connect(str(DB), timeout=15, isolation_level=None)  # autocommit; explicit BEGIN where needed
-        c.row_factory = sqlite3.Row
-        c.execute("PRAGMA journal_mode=WAL")
-        c.execute("PRAGMA synchronous=NORMAL")
-        c.execute("PRAGMA busy_timeout=15000")
-        c.executescript(SCHEMA)
-        _conn = c
-        _migrate(c)
+        c = None
+        try:
+            HOME.mkdir(parents=True, exist_ok=True)
+            c = sqlite3.connect(str(DB), timeout=15, isolation_level=None)  # autocommit; explicit BEGIN where needed
+            c.row_factory = sqlite3.Row
+            c.execute("PRAGMA journal_mode=WAL")
+            c.execute("PRAGMA synchronous=NORMAL")
+            c.execute("PRAGMA busy_timeout=15000")
+            c.executescript(SCHEMA)
+            _conn = c
+            _migrate(c)
+        except (OSError, sqlite3.Error) as exc:
+            _conn = None
+            if c is not None:
+                c.close()
+            raise _mailbox_error(exc) from exc
     return _conn
+
+
+@contextmanager
+def inspection(*, migrate_legacy=True):
+    """Use a read-only connection for inspection. Import a legacy mailbox on first use as before."""
+    global _conn
+    if _conn is not None:
+        yield
+        return
+    c = None
+    try:
+        if HOME.exists() and not HOME.is_dir():
+            raise NotADirectoryError(f"{HOME} is not a directory")
+        if exists():
+            c = sqlite3.connect(f"{DB.absolute().as_uri()}?mode=ro", uri=True, timeout=15)
+        elif migrate_legacy and ((HOME / "sessions.json").exists() or (HOME / "inbox").is_dir()):
+            c = db()
+        else:
+            c = sqlite3.connect(":memory:")
+            c.executescript(SCHEMA)
+        c.row_factory = sqlite3.Row
+        _conn = c
+        yield
+    except (OSError, sqlite3.Error) as exc:
+        raise _mailbox_error(exc, inspect=True) from exc
+    finally:
+        _conn = None
+        if c is not None:
+            c.close()
+
+
+def check_mailbox_writable():
+    """Probe directory and database access without creating or migrating a mailbox."""
+    try:
+        directory = next(p for p in (HOME, *HOME.parents) if p.exists())
+        # Windows tempfile retries PermissionError when access() reports a directory writable.
+        # A managed sandbox can still deny creation there, so make just one exclusive open.
+        probe = directory / f".agent-relay-probe-{uuid4().hex}"
+        with probe.open("xb"):
+            pass
+        probe.unlink()
+        if exists():
+            with DB.open("r+b"):
+                pass
+    except OSError as exc:
+        raise _mailbox_error(exc) from exc
 
 
 V1_NOTE = "from relay 1.x inbox"

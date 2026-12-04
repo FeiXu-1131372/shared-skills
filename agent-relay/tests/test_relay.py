@@ -2,11 +2,13 @@
 merging), CLI basics. Run: python -I -m unittest discover -s agent-relay/tests -v"""
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 RELAY = Path(__file__).resolve().parent.parent / "scripts" / "relay.py"
@@ -37,6 +39,35 @@ class RelayCase(unittest.TestCase):
 
 
 class Mailbox(RelayCase):
+    def test_inspection_does_not_create_a_mailbox(self):
+        self.assertIn("no agents registered", self.relay("names").stdout)
+        self.assertIn("no messages", self.relay("status").stdout)
+        self.assertFalse(self.home.exists())
+
+    def test_inspection_does_not_run_migrations_for_existing_mailbox(self):
+        self.register("bob", "droid", "s-bob")
+        with closing(sqlite3.connect(self.home / "relay.db")) as conn:
+            conn.execute("DELETE FROM meta WHERE key='sessions_synced'")
+            conn.commit()
+        self.assertIn("bob: droid", self.relay("names").stdout)
+        self.assertIn("no messages", self.relay("status").stdout)
+        with closing(sqlite3.connect(self.home / "relay.db")) as conn:
+            self.assertIsNone(conn.execute("SELECT value FROM meta WHERE key='sessions_synced'").fetchone())
+
+    def test_unusable_mailbox_reports_path_without_traceback(self):
+        self.home.write_text("not a directory", encoding="utf-8")
+        for args in (("doctor",), ("names",), ("status",), ("send", "bob", "test"), ("tell", "bob", "test"),
+                     ("register", "bob", "--kind", "droid", "--session", "s-bob", "--cwd", self.tmp.name)):
+            with self.subTest(args=args):
+                result = self.relay(*args, check=False)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(str(self.home / "relay.db"), result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                if args[0] in ("doctor", "register", "send", "tell"):
+                    self.assertIn("--add-dir", result.stderr)
+                if args[0] == "doctor":
+                    self.assertNotIn("[hooks", result.stdout, "doctor reports mailbox failure before probing harnesses")
+
     def test_tell_inbox_status(self):
         self.register("bob", "droid", "s-bob")
         r = self.relay("tell", "bob", "--from", "alice", "hello bob")

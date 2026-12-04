@@ -515,6 +515,8 @@ def cmd_whoami(a):
 
 def cmd_doctor(a):
     print(f"agent-relay {VERSION}, Python {sys.version.split()[0]}, {sys.platform}; home {HOME}")
+    store.check_mailbox_writable()
+    print(f"mailbox filesystem access: writable ({store.DB})")
     for kind in KINDS:
         b = find_bin(kind)
         ver = ""
@@ -523,14 +525,15 @@ def cmd_doctor(a):
             ver = short((out or err).strip().splitlines()[0] if (out or err).strip() else f"exit {code}", 60)
         hk = ("hooks " + ("installed" if installed(kind) else "not installed")) if kind in INSTALL else "no hooks needed"
         print(f"{kind:9} {b or 'not found'}  {ver}  [{hk}]")
-    ws = workers.all_workers()
-    waiting = store.db().execute("SELECT COUNT(*) FROM messages WHERE state='queued'").fetchone()[0]
-    print(f"warm workers: {len(ws)}; agents: {len(store.agents())}; waiting mail: {waiting}"
-          f" (+{store.count_old()} old from relay 1, shown only by inbox)")
-    errs = HOME / "hook-errors.log"
-    if errs.exists() and errs.stat().st_size:
-        print(f"hook errors logged in {errs}: last: {short(errs.read_text(encoding='utf-8').splitlines()[-1], 200)}")
-    cmd_whoami(a)
+    with store.inspection(migrate_legacy=False):
+        ws = workers.all_workers()
+        waiting = store.db().execute("SELECT COUNT(*) FROM messages WHERE state='queued'").fetchone()[0]
+        print(f"warm workers: {len(ws)}; agents: {len(store.agents())}; waiting mail: {waiting}"
+              f" (+{store.count_old()} old from relay 1, shown only by inbox)")
+        errs = HOME / "hook-errors.log"
+        if errs.exists() and errs.stat().st_size:
+            print(f"hook errors logged in {errs}: last: {short(errs.read_text(encoding='utf-8').splitlines()[-1], 200)}")
+        cmd_whoami(a)
     return 0
 
 
@@ -627,6 +630,9 @@ def main(argv=None):
                 "panel": lambda a: _panel(a, sender_of(a), lambda *x: run_turn(*x)),
                 "_worker": lambda a: workers.serve(a.alias, a.access, a.model, a.effort) or 0}
     try:
+        if a.cmd in ("names", "status", "whoami"):
+            with store.inspection():
+                return handlers[a.cmd](a) or 0
         return handlers[a.cmd](a) or 0
     except RelayError as e:
         print(f"relay: {e}", file=sys.stderr)

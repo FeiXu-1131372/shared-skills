@@ -49,7 +49,7 @@ def run_codex(cwd, msg, sid, model, effort, access, timeout, **_):
     if sandbox:
         cmd += ["-c", 'approval_policy="never"']  # exec cannot ask; never hang waiting for an approval
     if sandbox == "workspace-write":  # let it write its replies into the relay's home
-        cmd += ["-c", f"sandbox_workspace_write.writable_roots=['{HOME}']"]
+        cmd += ["--add-dir", str(HOME)]
     long = len(msg) > ARGV_MAX  # a long message goes on stdin ("-" as the prompt), past the command-line limit
     cmd += (["resume", sid] if sid else ["-C", str(cwd)]) + ["-" if long else msg]
     code, out, err = run(cmd, cwd, stdin_text=msg if long else None, timeout_min=timeout)
